@@ -18,8 +18,17 @@ module ActiveMerchant # :nodoc:
         sale: '/pa/payment_intents/%{id}/confirm',
         capture: '/pa/payment_intents/%{id}/capture',
         refund: '/pa/refunds/create',
-        void: '/pa/payment_intents/%{id}/cancel'
+        void: '/pa/payment_intents/%{id}/cancel',
+        customer: '/pa/customers/create',
+        list_customers: '/pa/customers',
+        consent: '/pa/payment_consents/create',
+        verify_consent: '/pa/payment_consents/%{id}/verify',
+        disable_consent: '/pa/payment_consents/%{id}/disable',
+        retrieve_intent: '/pa/payment_intents/%{id}'
       }
+
+      CONSENT_ID_PREFIX = 'cst_'
+      CONSENT_VERIFIED_STATUS = 'VERIFIED'
 
       # Provided by Airwallex for testing purposes
       TEST_NETWORK_TRANSACTION_IDS = {
@@ -75,6 +84,8 @@ module ActiveMerchant # :nodoc:
       end
 
       def purchase(money, card, options = {})
+        return register_card(card, options) if money.to_i.zero?
+
         payment_intent = create_payment_intent(money, options)
         return payment_intent unless payment_intent.success?
 
@@ -125,6 +136,7 @@ module ActiveMerchant # :nodoc:
 
       def void(authorization, options = {})
         raise ArgumentError, 'An authorization value must be provided.' if authorization.blank?
+        return Response.new(true, 'Consent verification needs no void', { 'id' => authorization }, authorization:, test: test?) if consent_id?(authorization)
 
         post = {}
         post[:request_id] = request_id(options)
@@ -466,22 +478,139 @@ module ActiveMerchant # :nodoc:
         JSON.parse(body)
       end
 
-      def commit(action, post, id = nil)
+      def commit(action, post, id = nil, &success_check)
         url = build_request_url(action, id)
 
-        post_headers = { 'Authorization' => "Bearer #{@access_token}", 'Content-Type' => 'application/json' }
-        response = parse(ssl_post(url, post_data(post), post_headers))
+        response = parse(ssl_post(url, post_data(post), request_headers))
+
+        success = success_check ? success_check.call(response) : success_from(response)
 
         Response.new(
-          success_from(response),
+          success,
           message_from(response),
           response,
           authorization: authorization_from(response),
           avs_result: AVSResult.new(code: response.dig('latest_payment_attempt', 'authentication_data', 'avs_result')),
           cvv_result: CVVResult.new(response.dig('latest_payment_attempt', 'authentication_data', 'cvc_code')),
           test: test?,
-          error_code: error_code_from(response)
+          error_code: error_code_from(response, success)
         )
+      end
+
+      def request_headers
+        { 'Authorization' => "Bearer #{@access_token}", 'Content-Type' => 'application/json' }
+      end
+
+      def consent_id?(authorization)
+        authorization.to_s.start_with?(CONSENT_ID_PREFIX)
+      end
+
+      def register_card(card, options)
+        customer_id = find_customer_id(options[:merchant_customer_id])
+        unless customer_id
+          customer = commit(:customer, customer_post(card, options)) { |response| response['id'].present? }
+          return customer unless customer.success?
+
+          customer_id = customer.params['id']
+        end
+
+        consent = commit(:consent, consent_post(customer_id, options)) { |response| response['id'].present? }
+        return consent unless consent.success?
+
+        consent_id = consent.params['id']
+        verification = commit(:verify_consent, verify_consent_post(card, options), consent_id) do |response|
+          response['status'] == CONSENT_VERIFIED_STATUS
+        end
+        return failed_registration(consent_id, options, verification) unless verification.success?
+
+        registered_response(verification, retrieve_initial_intent(verification.params))
+      end
+
+      # Reuse one Airwallex customer per merchant customer reference. Without a
+      # reference (or on any lookup failure) a new customer is created.
+      def find_customer_id(merchant_customer_id)
+        return if merchant_customer_id.blank?
+
+        url = "#{build_request_url(:list_customers)}?#{URI.encode_www_form(merchant_customer_id: merchant_customer_id)}"
+        items = parse(ssl_get(url, request_headers))['items']
+        items.is_a?(Array) ? items.first&.dig('id') : nil
+      rescue ResponseError, JSON::ParserError
+        nil
+      end
+
+      def failed_registration(consent_id, options, verification)
+        begin
+          commit(:disable_consent, { 'request_id' => "#{request_id(options)}_disable" }, consent_id) { |response| response['id'].present? }
+        rescue ResponseError
+          nil
+        end
+        verification
+      end
+
+      def retrieve_initial_intent(consent)
+        intent_id = consent['initial_payment_intent_id']
+        return {} if intent_id.blank?
+
+        parse(ssl_get(build_request_url(:retrieve_intent, intent_id), request_headers))
+      rescue ResponseError, JSON::ParserError
+        {}
+      end
+
+      def registered_response(verification, intent)
+        consent = verification.params
+        params = intent.merge('payment_consent_id' => consent['id'], 'customer_id' => consent['customer_id'])
+        params['status'] ||= consent['status']
+
+        Response.new(
+          true,
+          message_from(params),
+          params,
+          authorization: consent['id'],
+          avs_result: AVSResult.new(code: params.dig('latest_payment_attempt', 'authentication_data', 'avs_result')),
+          cvv_result: CVVResult.new(params.dig('latest_payment_attempt', 'authentication_data', 'cvc_code')),
+          test: test?
+        )
+      end
+
+      def customer_post(card, options)
+        billing_address = options[:billing_address] || {}
+        first_name, last_name = billing_names(card, billing_address)
+        email = options[:email] || billing_address[:email]
+
+        post = {
+          'request_id' => "#{request_id(options)}_customer",
+          'merchant_customer_id' => options[:merchant_customer_id] || generate_uuid
+        }
+        post['email'] = email if email.present?
+        post['first_name'] = first_name if first_name.present?
+        post['last_name'] = last_name if last_name.present?
+        post
+      end
+
+      def consent_post(customer_id, options)
+        next_triggered_by = options[:next_triggered_by] || 'merchant'
+        post = {
+          'request_id' => "#{request_id(options)}_consent",
+          'customer_id' => customer_id,
+          'next_triggered_by' => next_triggered_by,
+          'terms_of_use' => { 'payment_amount_type' => options[:payment_amount_type] || 'VARIABLE' }
+        }
+        post['merchant_trigger_reason'] = options[:merchant_trigger_reason] || consent_trigger_reason(options) if next_triggered_by == 'merchant'
+        post
+      end
+
+      # RECURRING (scheduled) vs CARDONFILE_MERCHANT (unscheduled)
+      def consent_trigger_reason(options)
+        %w[recurring installment scheduled].include?(options.dig(:stored_credential, :reason_type).to_s) ? 'scheduled' : 'unscheduled'
+      end
+
+      def verify_consent_post(card, options)
+        post = { 'request_id' => "#{request_id(options)}_verify" }
+        add_card(post, card, options)
+        add_descriptor(post, options)
+        add_return_url(post, options)
+        post['verification_options'] = { 'card' => { 'currency' => options[:currency] || default_currency } }
+        post
       end
 
       def handle_response(response)
@@ -515,8 +644,8 @@ module ActiveMerchant # :nodoc:
         response.dig('latest_payment_attempt', 'payment_intent_id') || response.dig('payment_intent_id')
       end
 
-      def error_code_from(response)
-        response['provider_original_response_code'] || response['code'] unless success_from(response)
+      def error_code_from(response, success = success_from(response))
+        response['provider_original_response_code'] || response['code'] unless success
       end
     end
   end

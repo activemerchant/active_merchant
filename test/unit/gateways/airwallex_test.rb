@@ -871,7 +871,203 @@ class AirwallexTest < Test::Unit::TestCase
     version.join('.')
   end
 
+  def test_zero_amount_authorize_registers_card_through_payment_consents
+    expect_registration_calls
+
+    response = @gateway.authorize(0, @credit_card, @options)
+
+    assert_success response
+    assert_equal 'cst_registered', response.authorization
+    assert_equal 'SUCCEEDED', response.params['status']
+    assert_equal '4012580190096', response.params.dig('latest_payment_attempt', 'provider_transaction_id')
+    assert_equal 'cst_registered', response.params['payment_consent_id']
+  end
+
+  def test_zero_amount_purchase_registers_card_through_payment_consents
+    expect_registration_calls
+
+    response = @gateway.purchase(0, @credit_card, @options)
+
+    assert_success response
+    assert_equal 'cst_registered', response.authorization
+  end
+
+  def test_register_never_calls_the_payment_intent_endpoint
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_intents/create}), anything, anything).never
+    expect_registration_calls
+
+    @gateway.authorize(0, @credit_card, @options)
+  end
+
+  def test_register_creates_customer_and_merchant_consent
+    customer_body = nil
+    consent_body = nil
+    verify_body = nil
+    @gateway.expects(:ssl_post).with { |url, data, _headers| url.end_with?('/pa/customers/create') && (customer_body = JSON.parse(data)) }.returns(successful_customer_response)
+    @gateway.expects(:ssl_post).with { |url, data, _headers| url.end_with?('/pa/payment_consents/create') && (consent_body = JSON.parse(data)) }.returns(successful_consent_response)
+    @gateway.expects(:ssl_post).with { |url, data, _headers| url.end_with?('/pa/payment_consents/cst_registered/verify') && (verify_body = JSON.parse(data)) }.returns(successful_consent_verify_response)
+    @gateway.expects(:ssl_get).with(regexp_matches(%r{/pa/customers\?merchant_customer_id=cust-1$}), anything).returns({ items: [], has_more: false }.to_json)
+    @gateway.expects(:ssl_get).with(regexp_matches(%r{/pa/payment_intents/int_initial$}), anything).returns(successful_initial_intent_response)
+
+    @gateway.authorize(0, @credit_card, @options.merge(merchant_customer_id: 'cust-1', request_id: 'req-1', currency: 'EUR'))
+
+    assert_equal 'cust-1', customer_body['merchant_customer_id']
+    assert_equal 'req-1_customer', customer_body['request_id']
+    assert_equal 'cus_registered', consent_body['customer_id']
+    assert_equal 'merchant', consent_body['next_triggered_by']
+    assert_equal 'unscheduled', consent_body['merchant_trigger_reason']
+    assert_equal 'VARIABLE', consent_body['terms_of_use']['payment_amount_type']
+    assert_equal 'card', verify_body['payment_method']['type']
+    assert_equal 'EUR', verify_body['verification_options']['card']['currency']
+  end
+
+  def test_register_reuses_existing_customer_for_the_same_merchant_customer_id
+    consent_body = nil
+    @gateway.expects(:ssl_get).with(regexp_matches(%r{/pa/customers\?merchant_customer_id=cust-1$}), anything).returns({ items: [{ id: 'cus_existing', merchant_customer_id: 'cust-1' }] }.to_json)
+    @gateway.expects(:ssl_get).with(regexp_matches(%r{/pa/payment_intents/int_initial$}), anything).returns(successful_initial_intent_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/customers/create}), anything, anything).never
+    @gateway.expects(:ssl_post).with { |url, data, _headers| url.end_with?('/pa/payment_consents/create') && (consent_body = JSON.parse(data)) }.returns(successful_consent_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/verify}), anything, anything).returns(successful_consent_verify_response)
+
+    assert_success @gateway.authorize(0, @credit_card, @options.merge(merchant_customer_id: 'cust-1'))
+    assert_equal 'cus_existing', consent_body['customer_id']
+  end
+
+  def test_register_without_merchant_customer_id_skips_lookup_and_creates_customer
+    @gateway.expects(:ssl_get).with(regexp_matches(%r{/pa/customers}), anything).never
+    @gateway.expects(:ssl_get).with(regexp_matches(%r{/pa/payment_intents/int_initial$}), anything).returns(successful_initial_intent_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/customers/create}), anything, anything).returns(successful_customer_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents/create}), anything, anything).returns(successful_consent_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/verify}), anything, anything).returns(successful_consent_verify_response)
+
+    assert_success @gateway.authorize(0, @credit_card, @options)
+  end
+
+  def test_register_consent_is_scheduled_for_recurring_stored_credential
+    consent_body = nil
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/customers/create}), anything, anything).returns(successful_customer_response)
+    @gateway.expects(:ssl_post).with { |url, data, _headers| url.end_with?('/pa/payment_consents/create') && (consent_body = JSON.parse(data)) }.returns(successful_consent_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/verify}), anything, anything).returns(successful_consent_verify_response)
+    @gateway.expects(:ssl_get).returns(successful_initial_intent_response)
+
+    @gateway.authorize(0, @credit_card, @options.merge(stored_credential: { reason_type: 'recurring', initiator: 'merchant' }))
+
+    assert_equal 'scheduled', consent_body['merchant_trigger_reason']
+  end
+
+  def test_register_succeeds_without_an_initial_payment_intent_to_look_up
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/customers/create}), anything, anything).returns(successful_customer_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents/create}), anything, anything).returns(successful_consent_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/verify}), anything, anything).returns({ id: 'cst_registered', status: 'VERIFIED', customer_id: 'cus_registered' }.to_json)
+    @gateway.expects(:ssl_get).never
+
+    response = @gateway.authorize(0, @credit_card, @options)
+
+    assert_success response
+    assert_equal 'cst_registered', response.authorization
+    assert_equal 'VERIFIED', response.params['status']
+  end
+
+  def test_declined_register_disables_the_consent
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/customers/create}), anything, anything).returns(successful_customer_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents/create}), anything, anything).returns(successful_consent_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents/cst_registered/verify}), anything, anything).returns(failed_consent_verify_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents/cst_registered/disable}), anything, anything).returns({ id: 'cst_registered', status: 'DISABLED' }.to_json)
+    @gateway.expects(:ssl_get).never
+
+    response = @gateway.authorize(0, @credit_card, @options)
+
+    assert_failure response
+    assert_equal '05', response.error_code
+    assert_not_equal 'cst_registered', response.authorization
+  end
+
+  def test_declined_register_still_fails_cleanly_when_the_consent_cannot_be_disabled
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/customers/create}), anything, anything).returns(successful_customer_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents/create}), anything, anything).returns(successful_consent_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/verify}), anything, anything).returns(failed_consent_verify_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/disable}), anything, anything).raises(ActiveMerchant::ResponseError.new(stub(code: '500', body: '{}', message: 'Server Error')))
+
+    response = @gateway.authorize(0, @credit_card, @options)
+
+    assert_failure response
+  end
+
+  def test_register_stops_when_the_customer_cannot_be_created
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/customers/create}), anything, anything).returns({ code: 'validation_error', message: 'merchant_customer_id is invalid' }.to_json)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents}), anything, anything).never
+
+    response = @gateway.authorize(0, @credit_card, @options)
+
+    assert_failure response
+    assert_equal 'validation_error', response.error_code
+  end
+
+  def test_register_stops_when_the_consent_cannot_be_created
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/customers/create}), anything, anything).returns(successful_customer_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents/create}), anything, anything).returns({ code: 'validation_error', message: 'invalid terms_of_use' }.to_json)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/verify}), anything, anything).never
+
+    response = @gateway.authorize(0, @credit_card, @options)
+
+    assert_failure response
+  end
+
+  def test_void_of_a_consent_is_a_no_op
+    @gateway.expects(:ssl_post).never
+
+    response = @gateway.void('cst_registered')
+
+    assert_success response
+  end
+
+  def test_non_zero_authorize_still_uses_the_payment_intent_flow
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents|/pa/customers}), anything, anything).never
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_intents/create}), anything, anything).returns(successful_payment_intent_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/confirm}), anything, anything).returns(successful_authorize_response)
+
+    response = @gateway.authorize(@amount, @credit_card, @options)
+
+    assert_success response
+  end
+
   private
+
+  def expect_registration_calls
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/customers/create}), anything, anything).returns(successful_customer_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents/create}), anything, anything).returns(successful_consent_response)
+    @gateway.expects(:ssl_post).with(regexp_matches(%r{/pa/payment_consents/cst_registered/verify}), anything, anything).returns(successful_consent_verify_response)
+    @gateway.expects(:ssl_get).with(regexp_matches(%r{/pa/payment_intents/int_initial$}), anything).returns(successful_initial_intent_response)
+  end
+
+  def successful_customer_response
+    { id: 'cus_registered', request_id: 'req_customer', merchant_customer_id: 'cust-1', client_secret: 'secret' }.to_json
+  end
+
+  def successful_consent_response
+    { id: 'cst_registered', request_id: 'req_consent', customer_id: 'cus_registered', status: 'REQUIRES_PAYMENT_METHOD', next_triggered_by: 'merchant', merchant_trigger_reason: 'unscheduled' }.to_json
+  end
+
+  def successful_consent_verify_response
+    { id: 'cst_registered', customer_id: 'cus_registered', status: 'VERIFIED', initial_payment_intent_id: 'int_initial', payment_method: { id: 'mtd_registered', type: 'card' } }.to_json
+  end
+
+  def failed_consent_verify_response
+    { id: 'cst_registered', customer_id: 'cus_registered', status: 'REQUIRES_PAYMENT_METHOD', code: 'issuer_declined', provider_original_response_code: '05', message: 'Do not honor' }.to_json
+  end
+
+  def successful_initial_intent_response
+    {
+      id: 'int_initial',
+      status: 'SUCCEEDED',
+      latest_payment_attempt: {
+        payment_intent_id: 'int_initial',
+        status: 'AUTHORIZED',
+        provider_transaction_id: '4012580190096',
+        authentication_data: { avs_result: 'not_attempted', cvc_code: 'M' }
+      }
+    }.to_json
+  end
 
   def pre_scrubbed
     <<~TRANSCRIPT
