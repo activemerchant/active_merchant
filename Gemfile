@@ -12,4 +12,5 @@ group :test, :remote_test do
   gem 'jwe'
   gem 'mechanize'
   gem 'timecop'
+  gem 'tzinfo-data' # Ubuntu 24.04 no longer ships legacy zones such as EST
 end
