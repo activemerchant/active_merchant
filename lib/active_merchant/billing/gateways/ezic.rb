@@ -147,7 +147,7 @@ module ActiveMerchant
       end
 
       def parse(body)
-        CGI::parse(body).inject({}) { |hash, (key, value)| hash[key] = value.first; hash }
+        ActiveMerchant::QueryString.parse(body).inject({}) { |hash, (key, value)| hash[key] = value.first; hash }
       end
 
       def commit(transaction_type, parameters)

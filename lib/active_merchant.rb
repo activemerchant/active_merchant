@@ -44,6 +44,7 @@ require 'active_merchant/net_http_ssl_connection'
 require 'active_merchant/connection'
 require 'active_merchant/post_data'
 require 'active_merchant/posts_data'
+require 'active_merchant/query_string'
 
 require 'active_merchant/billing'
 require 'active_merchant/version'

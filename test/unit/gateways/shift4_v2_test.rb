@@ -24,7 +24,7 @@ class Shift4V2Test < SecurionPayTest
     stub_comms do
       @gateway.purchase(@amount, @credit_card, @options)
     end.check_request do |_endpoint, data, _headers|
-      assert_equal 'USD', CGI.parse(data)['currency'].first
+      assert_equal 'USD', ActiveMerchant::QueryString.parse(data)['currency'].first
     end.respond_with(successful_purchase_response)
   end
 
@@ -52,7 +52,7 @@ class Shift4V2Test < SecurionPayTest
     stub_comms do
       @gateway.purchase(@amount, @check, @options)
     end.check_request(skip_response: true) do |_endpoint, data, _headers|
-      request = CGI.parse(data)
+      request = ActiveMerchant::QueryString.parse(data)
       assert_equal request['paymentMethod[type]'].first, 'ach'
       assert_equal request['paymentMethod[billing][name]'].first, 'Jim Smith'
       assert_equal request['paymentMethod[billing][address][country]'].first, 'CA'

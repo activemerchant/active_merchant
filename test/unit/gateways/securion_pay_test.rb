@@ -399,7 +399,7 @@ class SecurionPayTest < Test::Unit::TestCase
     stub_comms do
       @gateway.purchase(@amount, @credit_card, @options)
     end.check_request do |_endpoint, data, _headers|
-      assert_equal 'usd', CGI.parse(data)['currency'].first
+      assert_equal 'usd', ActiveMerchant::QueryString.parse(data)['currency'].first
     end.respond_with(successful_purchase_response)
   end
 

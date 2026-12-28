@@ -259,7 +259,7 @@ module ActiveMerchant # :nodoc:
       end
 
       def parse(body)
-        params = CGI::parse(body)
+        params = ActiveMerchant::QueryString.parse(body)
         hash = {}
         params.each do |key, value|
           hash[key.gsub('vpc_', '').to_sym] = value[0]

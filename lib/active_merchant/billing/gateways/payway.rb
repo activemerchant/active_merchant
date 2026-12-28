@@ -183,7 +183,7 @@ module ActiveMerchant
         response = ssl_post(self.live_url, request)
 
         params = {}
-        CGI.parse(response).each_pair do |key, value|
+        ActiveMerchant::QueryString.parse(response).each_pair do |key, value|
           actual_key = key.split('.').last
           params[actual_key.underscore.to_sym] = value[0]
         end

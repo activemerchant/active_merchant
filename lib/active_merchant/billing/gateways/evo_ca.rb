@@ -262,7 +262,7 @@ module ActiveMerchant # :nodoc:
 
       def parse(body)
         fields = {}
-        CGI::parse(body).each do |k, v|
+        ActiveMerchant::QueryString.parse(body).each do |k, v|
           fields[k.to_s] = v.kind_of?(Array) ? v[0] : v
         end
         fields
