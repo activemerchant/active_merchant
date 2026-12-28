@@ -211,7 +211,7 @@ module ActiveMerchant # :nodoc:
 
       def parse(body)
         results = {}
-        CGI.parse(body).each { |key, value| results[key.intern] = value[0] }
+        ActiveMerchant::QueryString.parse(body).each { |key, value| results[key.intern] = value[0] }
         results[:response_code_message] = RESPONSE_CODE_MESSAGES[results[:response_code]] if results[:response_code]
         results
       end

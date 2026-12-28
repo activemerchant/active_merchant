@@ -472,7 +472,7 @@ class StripeTest < Test::Unit::TestCase
 
   def test_void_with_additional_expand_contains_two_expands
     @gateway.expects(:ssl_request).with do |_, _, post, _|
-      parsed = CGI.parse(post)
+      parsed = ActiveMerchant::QueryString.parse(post)
       parsed['expand[0]'] = 'balance_transaction'
       parsed['expand[1]'] = 'charge'
     end.returns(successful_purchase_response(true))
@@ -483,7 +483,7 @@ class StripeTest < Test::Unit::TestCase
 
   def test_void_with_expand_charge_only_sends_one_charge_expand
     @gateway.expects(:ssl_request).with do |_, _, post, _|
-      parsed = CGI.parse(post)
+      parsed = ActiveMerchant::QueryString.parse(post)
       parsed['expand[0]'] == ['charge']
     end.returns(successful_purchase_response(true))
 
@@ -563,7 +563,7 @@ class StripeTest < Test::Unit::TestCase
 
   def test_refund_with_additional_expand_contains_two_expands
     @gateway.expects(:ssl_request).with do |_, _, post, _|
-      parsed = CGI.parse(post)
+      parsed = ActiveMerchant::QueryString.parse(post)
       parsed['expand[0]'] = 'balance_transaction'
       parsed['expand[1]'] = 'charge'
     end.returns(successful_partially_refunded_response)
@@ -574,7 +574,7 @@ class StripeTest < Test::Unit::TestCase
 
   def test_refund_with_expand_charge_only_sends_one_charge_expand
     @gateway.expects(:ssl_request).with do |_, _, post, _|
-      parsed = CGI.parse(post)
+      parsed = ActiveMerchant::QueryString.parse(post)
       parsed['expand[0]'] == ['charge']
     end.returns(successful_partially_refunded_response)
 

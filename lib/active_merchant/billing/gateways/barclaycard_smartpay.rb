@@ -217,7 +217,7 @@ module ActiveMerchant # :nodoc:
 
       def parse(response)
         parsed_response = {}
-        params = CGI.parse(response)
+        params = ActiveMerchant::QueryString.parse(response)
         params.each do |key, value|
           parsed_key = key.split('.', 2)
           if parsed_key.size > 1

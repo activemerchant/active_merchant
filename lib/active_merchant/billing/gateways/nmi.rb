@@ -368,7 +368,7 @@ module ActiveMerchant # :nodoc:
       end
 
       def parse(body)
-        CGI::parse(body).map { |k, v| [k.intern, v.first] }.to_h
+        ActiveMerchant::QueryString.parse(body).map { |k, v| [k.intern, v.first] }.to_h
       end
 
       def success_from(response)
